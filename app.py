@@ -1,6 +1,7 @@
 import asyncio
 import os
 import sys
+import time
 import logging
 import subprocess
 import re
@@ -10,6 +11,7 @@ import sqlite3
 import hashlib
 import json
 import zipfile
+import html as html_lib
 from datetime import datetime, timedelta
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
@@ -78,19 +80,20 @@ admin_ids = {ADMIN_ID, OWNER_ID}
 bot_locked = False
 bot_stats = {'total_uploads': 0, 'total_downloads': 0, 'total_runs': 0}
 
+
 def migrate_db():
     logger.info("Running database migrations...")
     try:
         conn = sqlite3.connect(DATABASE_PATH)
         c = conn.cursor()
-        
+
         c.execute("PRAGMA table_info(user_files)")
         columns = [row[1] for row in c.fetchall()]
         if 'upload_date' not in columns:
             logger.info("Adding upload_date column to user_files table...")
             c.execute('ALTER TABLE user_files ADD COLUMN upload_date TEXT')
             logger.info("upload_date column added successfully.")
-        
+
         c.execute("PRAGMA table_info(active_users)")
         columns = [row[1] for row in c.fetchall()]
         if 'join_date' not in columns:
@@ -101,12 +104,13 @@ def migrate_db():
             logger.info("Adding last_active column to active_users table...")
             c.execute('ALTER TABLE active_users ADD COLUMN last_active TEXT')
             logger.info("last_active column added successfully.")
-        
+
         conn.commit()
         conn.close()
         logger.info("Database migrations completed successfully.")
     except Exception as e:
         logger.error(f"Database migration error: {e}", exc_info=True)
+
 
 def init_db():
     logger.info(f"Initializing database at: {DATABASE_PATH}")
@@ -128,62 +132,64 @@ def init_db():
                      (user_id INTEGER, file_name TEXT, PRIMARY KEY (user_id, file_name))''')
         c.execute('''CREATE TABLE IF NOT EXISTS bot_stats
                      (stat_name TEXT PRIMARY KEY, stat_value INTEGER)''')
-        
+
         c.execute('INSERT OR IGNORE INTO admins (user_id) VALUES (?)', (OWNER_ID,))
         if ADMIN_ID != OWNER_ID:
             c.execute('INSERT OR IGNORE INTO admins (user_id) VALUES (?)', (ADMIN_ID,))
-        
+
         for stat in ['total_uploads', 'total_downloads', 'total_runs']:
             c.execute('INSERT OR IGNORE INTO bot_stats (stat_name, stat_value) VALUES (?, 0)', (stat,))
-        
+
         conn.commit()
         conn.close()
         logger.info("Database initialized successfully.")
     except Exception as e:
         logger.error(f"Database initialization error: {e}", exc_info=True)
 
+
 def load_data():
     logger.info("Loading data from database...")
     try:
         conn = sqlite3.connect(DATABASE_PATH)
         c = conn.cursor()
-        
+
         c.execute('SELECT user_id, expiry FROM subscriptions')
         for user_id, expiry in c.fetchall():
             try:
                 user_subscriptions[user_id] = {'expiry': datetime.fromisoformat(expiry)}
             except ValueError:
                 logger.warning(f"Invalid expiry date for user {user_id}")
-        
+
         c.execute('SELECT user_id, file_name, file_type FROM user_files')
         for user_id, file_name, file_type in c.fetchall():
             if user_id not in user_files:
                 user_files[user_id] = []
             user_files[user_id].append((file_name, file_type))
-        
+
         c.execute('SELECT user_id FROM active_users')
         active_users.update(user_id for (user_id,) in c.fetchall())
-        
+
         c.execute('SELECT user_id FROM admins')
         admin_ids.update(user_id for (user_id,) in c.fetchall())
-        
+
         c.execute('SELECT user_id FROM banned_users')
         banned_users.update(user_id for (user_id,) in c.fetchall())
-        
+
         c.execute('SELECT user_id, file_name FROM favorites')
         for user_id, file_name in c.fetchall():
             if user_id not in user_favorites:
                 user_favorites[user_id] = []
             user_favorites[user_id].append(file_name)
-        
+
         c.execute('SELECT stat_name, stat_value FROM bot_stats')
         for stat_name, stat_value in c.fetchall():
             bot_stats[stat_name] = stat_value
-        
+
         conn.close()
         logger.info(f"Data loaded: {len(active_users)} users, {len(banned_users)} banned, {len(admin_ids)} admins.")
     except Exception as e:
         logger.error(f"Error loading data: {e}", exc_info=True)
+
 
 init_db()
 migrate_db()
@@ -222,6 +228,7 @@ STDLIB_MODULES = set(sys.stdlib_module_names) if hasattr(sys, 'stdlib_module_nam
     'signal', 'struct', 'queue', 'multiprocessing', 'abc', 'enum', 'uuid', 'glob'
 }
 
+
 def extract_imports(file_path):
     """File ke andar se saare top-level 'import X' / 'from X import Y' nikalta hai"""
     modules = set()
@@ -233,6 +240,7 @@ def extract_imports(file_path):
     except Exception as e:
         logger.error(f"Import extraction error: {e}")
     return modules
+
 
 def install_missing_dependencies(file_path, timeout=90):
     """Script mein use ho rahi libraries check karke jo missing hain unhe pip se install karta hai.
@@ -262,11 +270,14 @@ def install_missing_dependencies(file_path, timeout=90):
 
     return installed, failed
 
+
 def get_user_file_limit(user_id):
     return OWNER_LIMIT  # Sabke liye unlimited — koi upload limit nahi
 
+
 def format_limit(limit):
     return "Unlimited ♾️" if limit == float('inf') else f"{limit} files"
+
 
 def get_main_keyboard(user_id):
     if user_id in admin_ids:
@@ -292,6 +303,7 @@ def get_main_keyboard(user_id):
         ])
     return keyboard
 
+
 def get_admin_panel_keyboard():
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="⏱️ Bot Uptime", callback_data="admin_bot_uptime")],
@@ -300,6 +312,7 @@ def get_admin_panel_keyboard():
         [InlineKeyboardButton(text="🏠 Main Menu", callback_data="back_to_main")]
     ])
     return keyboard
+
 
 def build_welcome_text(user_id: int, full_name: str) -> str:
     return f"""╔═══════════════════════╗
@@ -332,35 +345,37 @@ def build_welcome_text(user_id: int, full_name: str) -> str:
 ⚡ <b>Developed by</b> Aditya (Genius Hacker)
 🔒 <b>Version:</b> 2.0"""
 
+
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     user_id = message.from_user.id
-    
+
     if user_id in banned_users:
         await message.answer("🚫 <b>You are banned from using this bot!</b>\n\nContact admin for more info.", parse_mode="HTML")
         return
-    
+
     active_users.add(user_id)
-    
+
     try:
         conn = sqlite3.connect(DATABASE_PATH)
         c = conn.cursor()
         now = datetime.now().isoformat()
-        c.execute('INSERT OR IGNORE INTO active_users (user_id, join_date, last_active) VALUES (?, ?, ?)', 
+        c.execute('INSERT OR IGNORE INTO active_users (user_id, join_date, last_active) VALUES (?, ?, ?)',
                   (user_id, now, now))
         c.execute('UPDATE active_users SET last_active = ? WHERE user_id = ?', (now, user_id))
         conn.commit()
         conn.close()
     except Exception as e:
         logger.error(f"Error saving active user: {e}")
-    
+
     welcome_text = build_welcome_text(user_id, message.from_user.full_name)
     await message.answer(welcome_text, reply_markup=get_main_keyboard(user_id), parse_mode="HTML")
+
 
 @dp.callback_query(F.data == "back_to_main")
 async def callback_back_to_main(callback: types.CallbackQuery):
     user_id = callback.from_user.id
-    
+
     welcome_text = f"""
 ╔═══════════════════════╗
     🏠 <b>MAIN MENU</b> 🏠
@@ -375,17 +390,18 @@ Use buttons below to navigate 👇
     await callback.message.edit_text(welcome_text, reply_markup=get_main_keyboard(user_id), parse_mode="HTML")
     await callback.answer()
 
+
 @dp.callback_query(F.data == "upload_file")
 async def callback_upload_file(callback: types.CallbackQuery):
     user_id = callback.from_user.id
-    
+
     if bot_locked and user_id not in admin_ids:
         await callback.answer("🔒 Bot is locked for maintenance!", show_alert=True)
         return
-    
+
     current_files = len(user_files.get(user_id, []))
     limit = get_user_file_limit(user_id)
-    
+
     upload_text = f"""
 ╔═══════════════════════╗
     📤 <b>UPLOAD FILES</b> 📤
@@ -405,22 +421,23 @@ async def callback_upload_file(callback: types.CallbackQuery):
 2️⃣ Wait for upload confirmation
 3️⃣ File will be saved automatically
 
-⚡ <b>Upload limit:</b> {limit} files
+⚡ <b>Upload limit:</b> {format_limit(limit)}
 🔥 <b>Quick & Easy!</b>
 """
-    
+
     back_keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🏠 Main Menu", callback_data="back_to_main")]
     ])
-    
+
     await callback.message.edit_text(upload_text, reply_markup=back_keyboard, parse_mode="HTML")
     await callback.answer()
+
 
 @dp.callback_query(F.data == "check_files")
 async def callback_check_files(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     files = user_files.get(user_id, [])
-    
+
     if not files:
         text = """
 ╔═══════════════════════╗
@@ -445,31 +462,32 @@ Upload your first file to get started! 🚀
         buttons = []
         for i, (file_name, file_type) in enumerate(files, 1):
             icon = "🐍" if file_type == "py" else "🟨" if file_type == "js" else "📦"
-            text += f"{i}. {icon} <code>{file_name}</code>\n"
-            
+            text += f"{i}. {icon} <code>{html_lib.escape(file_name)}</code>\n"
+
             is_favorite = file_name in user_favorites.get(user_id, [])
             star = "⭐" if is_favorite else "☆"
-            
+
             buttons.append([
                 InlineKeyboardButton(text=f"▶️ Run {file_name[:15]}", callback_data=f"run_script:{file_name}"),
                 InlineKeyboardButton(text=f"{star}", callback_data=f"toggle_fav:{file_name}")
             ])
             buttons.append([
                 InlineKeyboardButton(text=f"ℹ️ Info {file_name[:15]}", callback_data=f"file_info:{file_name}"),
-                InlineKeyboardButton(text=f"🗑️ Delete", callback_data=f"delete_file:{file_name}")
+                InlineKeyboardButton(text="🗑️ Delete", callback_data=f"delete_file:{file_name}")
             ])
-        
+
         buttons.append([InlineKeyboardButton(text="🏠 Main Menu", callback_data="back_to_main")])
         back_keyboard = InlineKeyboardMarkup(inline_keyboard=buttons)
-    
+
     await callback.message.edit_text(text, reply_markup=back_keyboard, parse_mode="HTML")
     await callback.answer()
+
 
 @dp.callback_query(F.data == "my_favorites")
 async def callback_my_favorites(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     favorites = user_favorites.get(user_id, [])
-    
+
     if not favorites:
         text = """
 ╔═══════════════════════╗
@@ -490,23 +508,24 @@ Add files to favorites for quick access! 🚀
 """
         buttons = []
         for i, file_name in enumerate(favorites, 1):
-            text += f"{i}. ⭐ <code>{file_name}</code>\n"
+            text += f"{i}. ⭐ <code>{html_lib.escape(file_name)}</code>\n"
             buttons.append([
                 InlineKeyboardButton(text=f"▶️ {file_name[:20]}", callback_data=f"run_script:{file_name}"),
-                InlineKeyboardButton(text=f"❌", callback_data=f"toggle_fav:{file_name}")
+                InlineKeyboardButton(text="❌", callback_data=f"toggle_fav:{file_name}")
             ])
-        
+
         buttons.append([InlineKeyboardButton(text="🏠 Main Menu", callback_data="back_to_main")])
-    
+
     back_keyboard = InlineKeyboardMarkup(inline_keyboard=buttons)
     await callback.message.edit_text(text, reply_markup=back_keyboard, parse_mode="HTML")
     await callback.answer()
+
 
 @dp.callback_query(F.data == "search_files")
 async def callback_search_files(callback: types.CallbackQuery):
     user_id = callback.from_user.id
     files = user_files.get(user_id, [])
-    
+
     text = f"""
 ╔═══════════════════════╗
     🔍 <b>SEARCH FILES</b> 🔍
@@ -523,7 +542,324 @@ async def callback_search_files(callback: types.CallbackQuery):
 To search, use:
 <code>/search filename</code>
 """
-    
+
     back_keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📁 View All Files", callback_data="check_files")],
-        [InlineKeyboardButton(text=
+        [InlineKeyboardButton(text="🏠 Main Menu", callback_data="back_to_main")]
+    ])
+    await callback.message.edit_text(text, reply_markup=back_keyboard, parse_mode="HTML")
+    await callback.answer()
+
+
+def user_dir(user_id):
+    d = UPLOAD_BOTS_DIR / str(user_id)
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def is_running(user_id, file_name):
+    p = bot_scripts.get((user_id, file_name))
+    return p is not None and p.poll() is None
+
+
+def find_entry(folder: Path):
+    for n in ("main.py", "bot.py", "app.py", "index.js", "main.js"):
+        if (folder / n).exists():
+            return folder / n
+    return None
+
+
+@dp.message(Command("search"))
+async def cmd_search(message: types.Message):
+    user_id = message.from_user.id
+    query = message.text.replace("/search", "", 1).strip().lower()
+    if not query:
+        await message.answer("🔍 Use: <code>/search filename</code>", parse_mode="HTML")
+        return
+    results = [f for f in user_files.get(user_id, []) if query in f[0].lower()]
+    if not results:
+        await message.answer("📭 No files found.")
+        return
+    text = f"🔍 <b>Results ({len(results)})</b>\n\n"
+    for name, ftype in results:
+        text += f"• <code>{html_lib.escape(name)}</code> ({ftype})\n"
+    await message.answer(text, parse_mode="HTML")
+
+
+@dp.message(F.document)
+async def handle_document(message: types.Message):
+    user_id = message.from_user.id
+    if user_id in banned_users:
+        await message.answer("🚫 You are banned!")
+        return
+    if bot_locked and user_id not in admin_ids:
+        await message.answer("🔒 Bot is locked for maintenance!")
+        return
+
+    doc = message.document
+    name = os.path.basename(doc.file_name or "file")
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    if ext not in ("py", "js", "zip"):
+        await message.answer("❌ Only .py, .js and .zip files are supported.")
+        return
+
+    wait = await message.answer("⏳ Uploading...")
+    path = user_dir(user_id) / name
+    await bot.download(doc, destination=path)
+
+    try:
+        conn = sqlite3.connect(DATABASE_PATH)
+        c = conn.cursor()
+        now = datetime.now().isoformat()
+        c.execute('INSERT OR REPLACE INTO user_files (user_id, file_name, file_type, upload_date) VALUES (?, ?, ?, ?)',
+                  (user_id, name, ext, now))
+        bot_stats['total_uploads'] += 1
+        c.execute('UPDATE bot_stats SET stat_value = ? WHERE stat_name = ?',
+                  (bot_stats['total_uploads'], 'total_uploads'))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        logger.error(f"DB error on upload: {e}")
+
+    files = user_files.setdefault(user_id, [])
+    files[:] = [f for f in files if f[0] != name]
+    files.append((name, ext))
+
+    extra = ""
+    if ext == "py":
+        installed, failed = await asyncio.to_thread(install_missing_dependencies, str(path))
+        if installed:
+            extra += f"\n📦 Installed: {', '.join(installed)}"
+        if failed:
+            extra += f"\n⚠️ Failed: {', '.join(failed)}"
+    elif ext == "zip":
+        try:
+            target = user_dir(user_id) / name.rsplit(".", 1)[0]
+            target.mkdir(exist_ok=True)
+            with zipfile.ZipFile(path) as z:
+                z.extractall(target)
+            req = target / "requirements.txt"
+            if req.exists():
+                await asyncio.to_thread(
+                    subprocess.run,
+                    [sys.executable, "-m", "pip", "install", "-r", str(req), "--break-system-packages", "--quiet"],
+                    capture_output=True, text=True, timeout=180
+                )
+                extra += "\n📦 requirements.txt installed"
+        except Exception as e:
+            extra += f"\n⚠️ ZIP error: {e}"
+
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📁 My Files", callback_data="check_files")],
+        [InlineKeyboardButton(text="🏠 Main Menu", callback_data="back_to_main")]
+    ])
+    await wait.edit_text(f"✅ <b>Uploaded:</b> <code>{html_lib.escape(name)}</code>{extra}",
+                         reply_markup=kb, parse_mode="HTML")
+
+
+@dp.callback_query(F.data.startswith("run_script:"))
+async def callback_run_script(callback: types.CallbackQuery):
+    user_id = callback.from_user.id
+    name = callback.data.split(":", 1)[1]
+    ftype = next((f[1] for f in user_files.get(user_id, []) if f[0] == name), None)
+    if not ftype:
+        await callback.answer("❌ File not found!", show_alert=True)
+        return
+    if is_running(user_id, name):
+        await callback.answer("⚠️ Already running!", show_alert=True)
+        return
+
+    if ftype == "zip":
+        folder = user_dir(user_id) / name.rsplit(".", 1)[0]
+        script = find_entry(folder)
+        cwd = folder
+    else:
+        script = user_dir(user_id) / name
+        cwd = user_dir(user_id)
+
+    if not script or not script.exists():
+        await callback.answer("❌ Main file not found (main.py / bot.py / app.py / index.js)", show_alert=True)
+        return
+
+    cmd = ["node", str(script)] if script.suffix == ".js" else [sys.executable, str(script)]
+    try:
+        bot_scripts[(user_id, name)] = subprocess.Popen(
+            cmd, cwd=str(cwd), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        bot_stats['total_runs'] += 1
+        await callback.answer("▶️ Script started!", show_alert=True)
+    except Exception as e:
+        await callback.answer(f"❌ Error: {str(e)[:150]}", show_alert=True)
+        return
+
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🛑 Stop", callback_data=f"stop_script:{name}")],
+        [InlineKeyboardButton(text="📁 My Files", callback_data="check_files")]
+    ])
+    await callback.message.answer(f"▶️ <code>{html_lib.escape(name)}</code> is running.",
+                                  reply_markup=kb, parse_mode="HTML")
+
+
+@dp.callback_query(F.data.startswith("stop_script:"))
+async def callback_stop_script(callback: types.CallbackQuery):
+    user_id = callback.from_user.id
+    name = callback.data.split(":", 1)[1]
+    p = bot_scripts.get((user_id, name))
+    if p and p.poll() is None:
+        p.terminate()
+        await callback.answer("🛑 Script stopped!", show_alert=True)
+    else:
+        await callback.answer("⚠️ Script is not running.", show_alert=True)
+
+
+@dp.callback_query(F.data.startswith("toggle_fav:"))
+async def callback_toggle_fav(callback: types.CallbackQuery):
+    user_id = callback.from_user.id
+    name = callback.data.split(":", 1)[1]
+    favs = user_favorites.setdefault(user_id, [])
+    conn = sqlite3.connect(DATABASE_PATH)
+    c = conn.cursor()
+    if name in favs:
+        favs.remove(name)
+        c.execute('DELETE FROM favorites WHERE user_id = ? AND file_name = ?', (user_id, name))
+        msg = "❌ Removed from favorites"
+    else:
+        favs.append(name)
+        c.execute('INSERT OR IGNORE INTO favorites (user_id, file_name) VALUES (?, ?)', (user_id, name))
+        msg = "⭐ Added to favorites"
+    conn.commit()
+    conn.close()
+    await callback.answer(msg)
+
+
+@dp.callback_query(F.data.startswith("file_info:"))
+async def callback_file_info(callback: types.CallbackQuery):
+    user_id = callback.from_user.id
+    name = callback.data.split(":", 1)[1]
+    path = user_dir(user_id) / name
+    if not path.exists():
+        await callback.answer("❌ File not found!", show_alert=True)
+        return
+    size_kb = path.stat().st_size / 1024
+    date = datetime.fromtimestamp(path.stat().st_mtime).strftime("%d %b %Y, %I:%M %p")
+    status = "🟢 Running" if is_running(user_id, name) else "🔴 Stopped"
+    await callback.answer(f"{name}\nSize: {size_kb:.1f} KB\nDate: {date}\n{status}", show_alert=True)
+
+
+@dp.callback_query(F.data.startswith("delete_file:"))
+async def callback_delete_file(callback: types.CallbackQuery):
+    user_id = callback.from_user.id
+    name = callback.data.split(":", 1)[1]
+    p = bot_scripts.pop((user_id, name), None)
+    if p and p.poll() is None:
+        p.terminate()
+    try:
+        (user_dir(user_id) / name).unlink(missing_ok=True)
+    except Exception as e:
+        logger.error(f"Delete error: {e}")
+    user_files[user_id] = [f for f in user_files.get(user_id, []) if f[0] != name]
+    if name in user_favorites.get(user_id, []):
+        user_favorites[user_id].remove(name)
+    conn = sqlite3.connect(DATABASE_PATH)
+    c = conn.cursor()
+    c.execute('DELETE FROM user_files WHERE user_id = ? AND file_name = ?', (user_id, name))
+    c.execute('DELETE FROM favorites WHERE user_id = ? AND file_name = ?', (user_id, name))
+    conn.commit()
+    conn.close()
+    await callback.answer("🗑️ Deleted!", show_alert=True)
+    await callback_check_files(callback)
+
+
+@dp.callback_query(F.data == "bot_speed")
+async def callback_bot_speed(callback: types.CallbackQuery):
+    start = time.time()
+    await callback.answer()
+    ms = (time.time() - start) * 1000
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔄 Test Again", callback_data="bot_speed")],
+        [InlineKeyboardButton(text="🏠 Main Menu", callback_data="back_to_main")]
+    ])
+    try:
+        await callback.message.edit_text(
+            f"⚡ <b>BOT SPEED</b>\n\n🏓 Response: <b>{ms:.0f} ms</b>\n🕒 {datetime.now().strftime('%H:%M:%S')}",
+            reply_markup=kb, parse_mode="HTML")
+    except Exception:
+        pass
+
+
+@dp.callback_query(F.data == "statistics")
+async def callback_statistics(callback: types.CallbackQuery):
+    user_id = callback.from_user.id
+    files = user_files.get(user_id, [])
+    running = sum(1 for (uid, n) in list(bot_scripts) if uid == user_id and is_running(uid, n))
+    text = f"""📊 <b>MY STATS</b>
+
+🆔 ID: <code>{user_id}</code>
+📁 Files: {len(files)}
+⭐ Favorites: {len(user_favorites.get(user_id, []))}
+🟢 Running: {running}
+"""
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🏠 Main Menu", callback_data="back_to_main")]
+    ])
+    await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "admin_panel")
+async def callback_admin_panel(callback: types.CallbackQuery):
+    if callback.from_user.id not in admin_ids:
+        await callback.answer("❌ Admin only!", show_alert=True)
+        return
+    await callback.message.edit_text("👑 <b>ADMIN PANEL</b>", reply_markup=get_admin_panel_keyboard(),
+                                     parse_mode="HTML")
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "admin_bot_uptime")
+async def callback_admin_uptime(callback: types.CallbackQuery):
+    if callback.from_user.id not in admin_ids:
+        await callback.answer("❌ Admin only!", show_alert=True)
+        return
+    up = datetime.now() - BOT_START_TIME
+    await callback.answer(f"⏱️ Uptime: {str(up).split('.')[0]}", show_alert=True)
+
+
+@dp.callback_query(F.data == "admin_total_users_simple")
+async def callback_admin_users(callback: types.CallbackQuery):
+    if callback.from_user.id not in admin_ids:
+        await callback.answer("❌ Admin only!", show_alert=True)
+        return
+    await callback.answer(f"👥 Users: {len(active_users)}\n🚫 Banned: {len(banned_users)}", show_alert=True)
+
+
+@dp.callback_query(F.data == "admin_view_logs")
+async def callback_admin_logs(callback: types.CallbackQuery):
+    if callback.from_user.id not in admin_ids:
+        await callback.answer("❌ Admin only!", show_alert=True)
+        return
+    cpu = psutil.cpu_percent()
+    ram = psutil.virtual_memory().percent
+    await callback.answer(
+        f"Uploads: {bot_stats['total_uploads']}\nRuns: {bot_stats['total_runs']}\nCPU: {cpu}%  RAM: {ram}%",
+        show_alert=True)
+
+
+async def health(request):
+    return web.Response(text="Bot is running")
+
+
+async def main():
+    app = web.Application()
+    app.router.add_get("/", health)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", 8080)))
+    await site.start()
+    logger.info("Bot started!")
+    await bot.delete_webhook(drop_pending_updates=True)
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
